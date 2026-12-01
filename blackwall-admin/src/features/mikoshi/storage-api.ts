@@ -9,6 +9,8 @@ const q = (path: string) => `path=${encodeURIComponent(path)}`
 export const storage = {
   info: () => api<StorageInfo>("storage/info"),
   list: (path: string) => api<FolderListing>(`storage/list?${q(path)}`),
+  /** Files whose names contain `query` in any folder, newest first. `documents` keeps only files Docs opens; then an empty query lists the latest changed. */
+  search: (query: string, documents = false) => api<{ query: string; entries: StorageEntry[] }>(`storage/search?q=${encodeURIComponent(query)}${documents ? "&kind=documents" : ""}`),
   readText: (path: string) => api<{ path: string; text: string; etag: string }>(`storage/text?${q(path)}`),
   writeText: (path: string, text: string, opts: { etag?: string; create?: boolean } = {}) =>
     api<{ path: string; etag: string }>("storage/text", { method: "PUT", body: JSON.stringify({ path, text, ...opts }) }),

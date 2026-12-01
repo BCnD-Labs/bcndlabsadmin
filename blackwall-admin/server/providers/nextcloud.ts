@@ -39,12 +39,26 @@ export async function dav(c: StoredConnection, method: string, path: string, ini
   } catch (e) {
     throw new ProviderError(`Nextcloud isn't reachable: ${(e as Error).message}`)
   }
+  return checked(res)
+}
+
+function checked(res: Response) {
   if (res.status === 401) throw new ProviderError("Nextcloud rejected the app password. Create a new one in Personal settings → Security.", 401)
   if (res.status === 404) throw new ProviderError("That file or folder doesn't exist anymore", 404)
   if (res.status === 412) throw new ProviderError("The file changed in Nextcloud since you opened it. Reload it before saving.", 409)
   if (res.status === 507) throw new ProviderError("Nextcloud is out of space (quota reached)", 507)
   if (!res.ok && res.status !== 207) throw new ProviderError(`Nextcloud answered HTTP ${res.status}`, res.status >= 500 ? 502 : res.status)
   return res
+}
+
+/** A request to a Nextcloud address outside the user's file root (search, previews), with the same sign-in and errors. */
+async function nextcloudFetch(c: StoredConnection, path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
+  const b = davBase(c)
+  try {
+    return checked(await fetch(b.url + path, { method: init.method ?? "GET", body: init.body, headers: { Authorization: b.auth, ...init.headers }, signal: AbortSignal.timeout(30_000) }))
+  } catch (e) {
+    throw e instanceof ProviderError ? e : new ProviderError(`Nextcloud isn't reachable: ${(e as Error).message}`)
+  }
 }
 
 const PROPS = `<?xml version="1.0"?>
@@ -94,6 +108,50 @@ export async function listFolder(c: StoredConnection, path: string) {
   const { entries, quota } = parseMultistatus(await res.text(), `/remote.php/dav/files/${user}`)
   const self = entries.find((e) => e.path === path)
   return { path, entries: entries.filter((e) => e.path !== path).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === "dir" ? -1 : 1)), quota, self }
+}
+
+/** File types the Docs app opens, for finding documents by name across all folders. */
+export const DOCUMENT_EXTENSIONS = ["docx", "xlsx", "pptx", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "pdf"]
+const xmlText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+
+/**
+ * A WebDAV SEARCH (Nextcloud's file search) for names containing `query`, newest first. With `documents`, only files the
+ * Docs app opens; an empty query then lists the documents changed most recently.
+ */
+export function searchRequest(user: string, query: string, { documents = false, limit = 50 } = {}) {
+  const like = (pattern: string) => `<d:like><d:prop><d:displayname/></d:prop><d:literal>${xmlText(pattern)}</d:literal></d:like>`
+  // Typed % and _ act as wildcards (Nextcloud passes the pattern to SQL LIKE); that only ever widens a name search.
+  const typed = query.trim() ? like(`%${query.trim()}%`) : ""
+  const kinds = documents ? `<d:or>${DOCUMENT_EXTENSIONS.map((ext) => like(`%.${ext}`)).join("")}</d:or>` : ""
+  const files = `<d:not><d:is-collection/></d:not>`
+  const where = [typed, kinds, files].filter(Boolean)
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<d:searchrequest xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">
+ <d:basicsearch>
+  <d:select><d:prop><d:getlastmodified/><d:getcontentlength/><d:getcontenttype/><d:resourcetype/><d:getetag/><oc:fileid/><oc:size/></d:prop></d:select>
+  <d:from><d:scope><d:href>/files/${xmlText(user)}</d:href><d:depth>infinity</d:depth></d:scope></d:from>
+  <d:where>${where.length > 1 ? `<d:and>${where.join("")}</d:and>` : where[0]}</d:where>
+  <d:orderby><d:order><d:prop><d:getlastmodified/></d:prop><d:descending/></d:order></d:orderby>
+  <d:limit><d:nresults>${Math.min(Math.max(1, limit), 200)}</d:nresults></d:limit>
+ </d:basicsearch>
+</d:searchrequest>`
+}
+
+export async function searchFiles(c: StoredConnection, query: string, options: { documents?: boolean; limit?: number } = {}) {
+  const { user } = davBase(c)
+  const res = await nextcloudFetch(c, "/remote.php/dav/", { method: "SEARCH", headers: { "Content-Type": "text/xml; charset=utf-8" }, body: searchRequest(user, query, options) })
+  return { query, entries: parseMultistatus(await res.text(), `/remote.php/dav/files/${user}`).entries.filter((e) => e.type === "file" && e.path !== "/") }
+}
+
+/** Nextcloud's preview picture of a file (a page or slide for documents), or null when it has none for this kind of file. */
+export async function filePreview(c: StoredConnection, path: string, size: number) {
+  const px = String(Math.min(Math.max(Math.round(size) || 256, 32), 1024))
+  const res = await nextcloudFetch(c, `/index.php/core/preview.png?${new URLSearchParams({ file: path, x: px, y: px, a: "1", forceIcon: "0" })}`).catch((e) => {
+    if (e instanceof ProviderError && e.status === 404) return null
+    throw e
+  })
+  if (!res || !(res.headers.get("content-type") ?? "").startsWith("image/")) return null
+  return { type: res.headers.get("content-type")!, data: Buffer.from(await res.arrayBuffer()) }
 }
 
 export async function testNextcloud(c: StoredConnection): Promise<TestResult> {

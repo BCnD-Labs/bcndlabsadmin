@@ -9,11 +9,12 @@ import { filesHref } from "@/lib/routes"
 import { cn } from "@/lib/utils"
 import { DocumentPane } from "./document-viewer"
 import { KIND_LABEL, documentKind, isPdf, opensInDocs } from "./document-kind"
-import { DocIcon, DocsStart } from "./docs-start"
+import { DocIcon } from "./doc-icon"
+import { DocsStart } from "./docs-start"
 import { useDocs, type OpenDoc } from "./docs-store"
 import { EditorPane } from "./editor-pane"
 import { NewDocumentDialog } from "./new-document-dialog"
-import { NextcloudPicker } from "./nextcloud-picker"
+import { DocsFind } from "./docs-find"
 import { canEditFile } from "./editing"
 
 function QuickView({ doc, saved }: { doc: OpenDoc; saved: number }) {
@@ -63,14 +64,14 @@ export function DocsPage() {
     else toast.error("Docs opens Word, Excel, PowerPoint, OpenDocument and PDF files. Use Files for anything else.")
   }
   return (
-    <div className="bw-docs-workspace flex h-full min-h-[24rem] flex-col gap-2">
+    <div className="bw-docs-workspace flex h-full min-h-[24rem] flex-col gap-2" onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") { e.preventDefault(); setFinding(true) } }}>
       <PageHeader title="Docs" subtitle={subtitle} actions={<>
         {!!edit?.creators.length && <Button variant="outline" size="sm" onClick={() => setCreating("docx")}><Plus /> New</Button>}
-        <Button variant="outline" size="sm" onClick={() => setFinding(true)}><Search /> Find</Button>
+        <Button variant="outline" size="sm" title="Find a document (⌘O)" onClick={() => setFinding(true)}><Search /> Find</Button>
         <Button variant="outline" size="sm" asChild><Link to={filesHref}><FolderOpen /> Files</Link></Button>
       </>} />
       {creating && edit && <NewDocumentDialog creators={edit.creators} initial={creating} onClose={() => setCreating(null)} />}
-      {finding && <NextcloudPicker title="Open a document" onClose={() => setFinding(false)} onPick={pick} />}
+      {finding && <DocsFind onClose={() => setFinding(false)} onPick={pick} />}
       <div className="flex items-center gap-2">
         <div role="tablist" aria-label="Open documents" className="flex min-w-0 flex-1 gap-1 overflow-x-auto [scrollbar-width:none]">
           <button type="button" role="tab" aria-selected={!doc} aria-label="Start" title="Start: new, find and recent documents" onClick={() => activate(null)}
