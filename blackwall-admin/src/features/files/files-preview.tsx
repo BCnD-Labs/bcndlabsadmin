@@ -5,6 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/compon
 import { FileThumb } from "@/features/documents/file-thumb"
 import { formatSize, parentOf, type StorageEntry } from "@/features/mikoshi/storage-api"
 import { EntryIcon, hasPreview } from "./entry-icon"
+import { ActionItems, keepFieldFocus, type FileAction } from "./files-actions"
 import { kindOf } from "./files-layout"
 import { useFilesPrefs } from "./files-store"
 import { when } from "./files-views"
@@ -15,7 +16,7 @@ export function FilesPreview({ entry, summary, openLabel, onOpen, actions, nextc
   summary: ReactNode
   openLabel: string
   onOpen: () => void
-  actions: ReactNode
+  actions: FileAction[]
   nextcloudUrl?: string
 }) {
   const favorites = useFilesPrefs((s) => s.favorites)
@@ -40,7 +41,7 @@ export function FilesPreview({ entry, summary, openLabel, onOpen, actions, nextc
           <Button size="sm" onClick={onOpen}>{openLabel}</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button size="sm" variant="outline">More</Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">{actions}</DropdownMenuContent>
+            <DropdownMenuContent align="end" className="w-52" onCloseAutoFocus={keepFieldFocus}><ActionItems actions={actions} menu="dropdown" /></DropdownMenuContent>
           </DropdownMenu>
         </div>
         <p className="text-[11px] text-faint">Space shows it larger. Return opens it.</p>
