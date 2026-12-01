@@ -287,3 +287,6 @@ html[data-runtime="mac-native"] .mac-journal-side > .bw-panel:last-child { flex:
 
 /* A window that sizes itself to its content still needs a floor so a short page does not shrink it to a sliver. */
 html[data-runtime="mac-native"] .mac-dw-window[data-fit="true"] { min-height: 230px; }
+/* Files fills its window like Finder: sidebar, list and preview each scroll on their own. */
+html[data-runtime="mac-native"] .mac-dw-window[data-kind="app"] .mac-dw-app-main:has(> .bw-files) { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+html[data-runtime="mac-native"] .mac-dw-window .bw-files { flex: 1; height: auto; min-height: 0; border: 0; border-radius: 0; }
