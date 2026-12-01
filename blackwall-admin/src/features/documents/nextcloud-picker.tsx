@@ -8,7 +8,7 @@ import { parentOf, storage, type FolderListing } from "@/features/mikoshi/storag
  * Browse your Nextcloud and pick one file to link. Folders open; the file you click is chosen.
  * With `folders`, only folders show and "Use this folder" picks the one you are in.
  */
-export function NextcloudPicker({ onPick, onClose, folders = false }: { onPick: (path: string, name: string) => void; onClose: () => void; folders?: boolean }) {
+export function NextcloudPicker({ onPick, onClose, folders = false, title }: { onPick: (path: string, name: string) => void; onClose: () => void; folders?: boolean; title?: string }) {
   const [dir, setDir] = useState("/")
   const [listing, setListing] = useState<FolderListing | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -21,7 +21,7 @@ export function NextcloudPicker({ onPick, onClose, folders = false }: { onPick: 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-lg">
-        <DialogTitle>{folders ? "Choose a folder" : "Link a Nextcloud file"}</DialogTitle>
+        <DialogTitle>{title ?? (folders ? "Choose a folder" : "Link a Nextcloud file")}</DialogTitle>
         <DialogDescription className="truncate font-mono text-xs">{dir}</DialogDescription>
         <div className="max-h-[50dvh] overflow-y-auto rounded-md border border-line-soft">
           {dir !== "/" && <button type="button" onClick={() => setDir(parentOf(dir))} className="flex w-full items-center gap-2 border-b border-line-soft px-3 py-2 text-left text-[13px] text-muted-foreground hover:bg-raised"><Folder className="size-4" aria-hidden /> ..</button>}

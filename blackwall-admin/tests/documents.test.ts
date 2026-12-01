@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { fileNameOf, nextcloudLink, nextcloudPathOf } from "../src/features/documents/nextcloud-link.ts"
-import { afterClose, withDoc } from "../src/features/documents/docs-tabs.ts"
-import { cellText, columnName, documentKind, isLegacyOffice, safeHref } from "../src/features/documents/document-kind.ts"
+import { MAX_RECENT, afterClose, withDoc, withRecent } from "../src/features/documents/docs-tabs.ts"
+import { cellText, columnName, documentKind, isLegacyOffice, isPdf, opensInDocs, safeHref } from "../src/features/documents/document-kind.ts"
 
 test("only the modern Word, Excel and PowerPoint formats open in the viewer", () => {
   assert.equal(documentKind("Week 3.PPTX"), "pptx")
@@ -83,4 +83,26 @@ test("a new document's path is cleaned and always ends in its format's extension
   assert.equal(newDocumentPath("/", "..hidden", "docx"), "/hidden.docx")
   assert.equal(newDocumentPath("/", "   ", "docx"), null)
   assert.equal(newDocumentPath("/", ".docx", "docx"), null)
+})
+
+test("Docs opens Office files and PDFs; everything else stays in Files", () => {
+  assert.equal(isPdf("Syllabus.PDF"), true)
+  assert.equal(isPdf("pdf"), false)
+  assert.equal(opensInDocs("Week 3.pptx"), true)
+  assert.equal(opensInDocs("old.doc"), true)
+  assert.equal(opensInDocs("Reading.pdf"), true)
+  assert.equal(opensInDocs("photo.png"), false)
+  assert.equal(opensInDocs("notes.md"), false)
+})
+
+test("Recent keeps each document once, newest first, and only the newest few", () => {
+  const one = withRecent([], "/Class/a.pptx", "2026-12-01T10:00:00.000Z")
+  assert.deepEqual(one, [{ path: "/Class/a.pptx", name: "a.pptx", at: "2026-12-01T10:00:00.000Z" }])
+  const two = withRecent(withRecent(one, "/b.pdf", "2026-12-01T11:00:00.000Z"), "/Class/a.pptx", "2026-12-01T12:00:00.000Z")
+  assert.deepEqual(two.map((r) => r.path), ["/Class/a.pptx", "/b.pdf"])
+  assert.equal(two[0].at, "2026-12-01T12:00:00.000Z")
+  let many = two
+  for (let i = 0; i < MAX_RECENT + 5; i++) many = withRecent(many, `/f${i}.docx`, "2026-12-01T13:00:00.000Z")
+  assert.equal(many.length, MAX_RECENT)
+  assert.equal(many[0].path, `/f${MAX_RECENT + 4}.docx`)
 })
