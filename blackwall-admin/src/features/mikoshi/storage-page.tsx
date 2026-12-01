@@ -1,10 +1,10 @@
 import { ArrowUpRight, ChevronRight, Clock, Download, Eye, FileText, Folder, FolderInput, FolderPlus, HardDrive, ImageIcon, LayoutGrid, List, Minimize2, PanelRight, Pencil, RotateCw, Search, Star, Trash2, Upload } from "lucide-react"
-import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Input } from "@/components/ui/input"
 import { EmptyState } from "@/components/common/empty-state"
 import { useDocs } from "@/features/documents/docs-store"
@@ -12,11 +12,12 @@ import { ShrinkDialog, type ShrinkChoice } from "@/features/documents/shrink-dia
 import { isShrinkable, savedLabel, shrinkOffice } from "@/features/documents/shrink-office"
 import { documentKind, opensInDocs } from "@/features/documents/document-kind"
 import { EntryIcon } from "@/features/files/entry-icon"
-import { sortEntries, nextSort } from "@/features/files/files-layout"
+import { ActionItems, keepFieldFocus, type FileAction } from "@/features/files/files-actions"
+import { canMoveInto, clickSelect, noSelection, sortEntries, nextSort, stepSelect, type Selection } from "@/features/files/files-layout"
 import { FilesPreview } from "@/features/files/files-preview"
 import { FilesSidebar, type Place } from "@/features/files/files-sidebar"
 import { useFilesPrefs } from "@/features/files/files-store"
-import { FilesGrid, FilesList } from "@/features/files/files-views"
+import { FilesGrid, FilesList, type DropProps } from "@/features/files/files-views"
 import { QuickLook } from "@/features/files/quick-look"
 import { PageHeader } from "@/components/common/page-header"
 import { Panel } from "@/components/common/panel"
@@ -25,21 +26,21 @@ import { assetsHref } from "@/lib/routes"
 import { usePrefs } from "@/stores/prefs"
 import { cn } from "@/lib/utils"
 import { useUi } from "@/stores/ui"
-import { downloadFile, fetchFile, isImage, isOffice, isTextFile, joinPath, parentOf, storage, uploadFile, type FolderListing, type StorageEntry, type StorageInfo } from "./storage-api"
+import { downloadFile, fetchFile, formatSize, isImage, isOffice, isTextFile, joinPath, parentOf, storage, uploadFile, type FolderListing, type StorageEntry, type StorageInfo } from "./storage-api"
 
 /** "/Documents/School" as clickable segments, root first. */
-function Crumbs({ path, onGo }: { path: string; onGo: (p: string) => void }) {
+function Crumbs({ path, onGo, droppable }: { path: string; onGo: (p: string) => void; droppable?: (path: string) => DropProps }) {
   const parts = path.split("/").filter(Boolean)
   return (
     <nav aria-label="Folder" className="flex min-w-0 items-center gap-0.5 text-[13px]">
-      <button type="button" onClick={() => onGo("/")} className={cn("shrink-0 rounded px-1.5 py-0.5 hover:bg-raised", parts.length ? "text-muted-foreground hover:text-ink" : "font-semibold text-ink")}>Files</button>
+      <button type="button" onClick={() => onGo("/")} {...droppable?.("/")} className={cn("shrink-0 rounded px-1.5 py-0.5 hover:bg-raised data-[drop=true]:bg-selected data-[drop=true]:text-ink", parts.length ? "text-muted-foreground hover:text-ink" : "font-semibold text-ink")}>Files</button>
       {parts.map((p, i) => {
         const to = "/" + parts.slice(0, i + 1).join("/")
         const last = i === parts.length - 1
         return (
           <span key={to} className="flex min-w-0 items-center gap-0.5">
             <ChevronRight className="size-3.5 shrink-0 text-faint" aria-hidden />
-            <button type="button" onClick={() => onGo(to)} aria-current={last ? "page" : undefined} className={cn("truncate rounded px-1.5 py-0.5 hover:bg-raised", last ? "font-semibold text-ink" : "text-muted-foreground hover:text-ink")}>{p}</button>
+            <button type="button" onClick={() => onGo(to)} {...(last ? {} : droppable?.(to))} aria-current={last ? "page" : undefined} className={cn("truncate rounded px-1.5 py-0.5 hover:bg-raised data-[drop=true]:bg-selected data-[drop=true]:text-ink", last ? "font-semibold text-ink" : "text-muted-foreground hover:text-ink")}>{p}</button>
           </span>
         )
       })}
@@ -47,23 +48,27 @@ function Crumbs({ path, onGo }: { path: string; onGo: (p: string) => void }) {
   )
 }
 
-type Ask = { kind: "rename" | "folder" | "newfile"; entry?: StorageEntry } | { kind: "move"; entry: StorageEntry } | { kind: "delete"; entry: StorageEntry } | null
+type Ask = { kind: "folder" | "newfile" } | { kind: "move" | "delete"; entries: StorageEntry[] } | null
 
-/** One-field dialog: rename, new folder, new text file. */
-function NameDialog({ ask, dir, onClose, onDone }: { ask: Extract<NonNullable<Ask>, { kind: "rename" | "folder" | "newfile" }>; dir: string; onClose: () => void; onDone: (selectPath?: string) => void }) {
-  const [name, setName] = useState(ask.kind === "rename" ? ask.entry!.name : ask.kind === "newfile" ? "untitled.md" : "")
+/** "Week 10.pptx", or "3 items" when there are several. */
+const itemsLabel = (entries: readonly StorageEntry[]) => (entries.length === 1 ? entries[0].name : `${entries.length} items`)
+/** A file or folder name Nextcloud will take. */
+const badName = (name: string) => !name.trim() || /[/\\]/.test(name) || name.trim() === "." || name.trim() === ".."
+
+/** One-field dialog: new folder, new text file. (Renaming happens in place, in the list.) */
+function NameDialog({ ask, dir, onClose, onDone }: { ask: { kind: "folder" | "newfile" }; dir: string; onClose: () => void; onDone: (selectPath?: string) => void }) {
+  const [name, setName] = useState(ask.kind === "newfile" ? "untitled.md" : "")
   const [busy, setBusy] = useState(false)
-  const bad = !name.trim() || /[/\\]/.test(name) || name === "." || name === ".."
-  const title = ask.kind === "rename" ? `Rename ${ask.entry!.name}` : ask.kind === "folder" ? "New folder" : "New text file"
+  const bad = badName(name)
+  const title = ask.kind === "folder" ? "New folder" : "New text file"
   const submit = async () => {
     if (bad) return
     setBusy(true)
     try {
-      const target = joinPath(ask.kind === "rename" ? parentOf(ask.entry!.path) : dir, name.trim())
-      if (ask.kind === "rename") await storage.move(ask.entry!.path, target)
-      else if (ask.kind === "folder") await storage.mkdir(target)
+      const target = joinPath(dir, name.trim())
+      if (ask.kind === "folder") await storage.mkdir(target)
       else await storage.writeText(target, "", { create: true })
-      toast.success(ask.kind === "rename" ? "Renamed" : ask.kind === "folder" ? "Folder created" : "File created")
+      toast.success(ask.kind === "folder" ? "Folder created" : "File created")
       onDone(target)
     } catch (e) {
       toast.error((e as Error).message)
@@ -80,7 +85,7 @@ function NameDialog({ ask, dir, onClose, onDone }: { ask: Extract<NonNullable<As
           {/[/\\]/.test(name) && <p className="text-xs text-red-text">Names can't contain / or \.</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="quiet" onClick={onClose}>Cancel</Button>
-            <Button type="submit" disabled={bad || busy}>{ask.kind === "rename" ? "Rename" : "Create"}</Button>
+            <Button type="submit" disabled={bad || busy}>Create</Button>
           </div>
         </form>
       </DialogContent>
@@ -89,34 +94,28 @@ function NameDialog({ ask, dir, onClose, onDone }: { ask: Extract<NonNullable<As
 }
 
 /** Pick a destination folder by browsing, then move there. */
-function MoveDialog({ entry, onClose, onDone }: { entry: StorageEntry; onClose: () => void; onDone: () => void }) {
-  const [dir, setDir] = useState(parentOf(entry.path))
+function MoveDialog({ entries, onClose, onMove }: { entries: StorageEntry[]; onClose: () => void; onMove: (dir: string) => Promise<void> }) {
+  const [dir, setDir] = useState(parentOf(entries[0].path))
   const [folders, setFolders] = useState<StorageEntry[] | null>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     let live = true
     setFolders(null)
-    storage.list(dir).then((l) => live && setFolders(l.entries.filter((e) => e.type === "dir" && e.path !== entry.path))).catch((e) => live && (toast.error((e as Error).message), setFolders([])))
+    storage.list(dir).then((l) => live && setFolders(l.entries.filter((e) => e.type === "dir" && !entries.some((m) => m.path === e.path)))).catch((e) => live && (toast.error((e as Error).message), setFolders([])))
     return () => {
       live = false
     }
-  }, [dir, entry.path])
-  const same = dir === parentOf(entry.path)
+  }, [dir, entries])
+  const same = !entries.some((e) => canMoveInto(e.path, dir))
   const move = async () => {
     setBusy(true)
-    try {
-      await storage.move(entry.path, joinPath(dir, entry.name))
-      toast.success(`Moved to ${dir === "/" ? "Files" : dir.split("/").at(-1)}`)
-      onDone()
-    } catch (e) {
-      toast.error((e as Error).message)
-      setBusy(false)
-    }
+    await onMove(dir)
+    setBusy(false)
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-md">
-        <DialogTitle>Move {entry.name}</DialogTitle>
+        <DialogTitle>Move {itemsLabel(entries)}</DialogTitle>
         <DialogDescription className="sr-only">Choose a folder.</DialogDescription>
         <div className="rounded-lg bg-well px-2 py-1.5"><Crumbs path={dir} onGo={setDir} /></div>
         <ul className="max-h-64 overflow-y-auto rounded-lg bg-raised" aria-label="Folders">
@@ -196,7 +195,7 @@ export function FilesPage() {
   const goPlace = (p: Place) => (p.kind === "recent" ? setParams({ place: "recent" }) : go(p.path))
   const assetsFolder = usePrefs((s) => s.assetsFolder)
   const inAssets = !recentPlace && (dir === assetsFolder || dir.startsWith(`${assetsFolder}/`))
-  const { view, sort, preview: showPreview, set: setLayout, favorites, toggleFavorite } = useFilesPrefs()
+  const { view, sort, preview: showPreview, set: setLayout, favorites, toggleFavorite, moveFavorite } = useFilesPrefs()
   const [info, setInfo] = useState<StorageInfo | null>(null)
   const [listing, setListing] = useState<FolderListing | null>(null)
   const [recent, setRecent] = useState<StorageEntry[] | null>(null)
@@ -204,7 +203,10 @@ export function FilesPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState("")
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selection, setSelection] = useState<Selection>(noSelection)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  /** The folder a drag is hovering over, to highlight it. */
+  const [dropOn, setDropOn] = useState<string | null>(null)
   const [looking, setLooking] = useState(false)
   const [ask, setAsk] = useState<Ask>(null)
   const [editing, setEditing] = useState<StorageEntry | null>(null)
@@ -238,9 +240,11 @@ export function FilesPage() {
     if (info?.connected) void load()
   }, [info?.connected, load])
   useEffect(() => {
-    setSelected(null)
+    setSelection(noSelection)
+    setRenaming(null)
     setFilter("")
   }, [dir, recentPlace])
+  const selectOnly = (path: string) => setSelection({ paths: [path], anchor: path, lead: path })
   // The whole Nextcloud's usage is only reported for the top folder; ask for it once so the sidebar can show it.
   useEffect(() => {
     if (info?.connected && !quota) storage.list("/").then((l) => l.quota && setQuota(l.quota)).catch(() => undefined)
@@ -306,38 +310,114 @@ export function FilesPage() {
   const open = (e: StorageEntry) => {
     if (e.type === "dir") return go(e.path)
     if (isTextFile(e) && e.size <= 2 * 1024 * 1024) return setEditing(e)
-    if (isImage(e)) return (setSelected(e.path), setLooking(true))
+    if (isImage(e)) return (selectOnly(e.path), setLooking(true))
     if (opensInDocs(e.name)) return useDocs.getState().open(e.path)
     if (isOffice(e) && info?.url && e.fileId) return void window.open(`${info.url}/f/${e.fileId}`, "_blank", "noreferrer")
     void downloadFile(e).catch((err) => toast.error((err as Error).message))
   }
-  const remove = async (e: StorageEntry) => {
+  const remove = async (list: StorageEntry[]) => {
+    let done = 0
+    for (const e of list) {
+      try {
+        await storage.remove(e.path)
+        done++
+      } catch (err) {
+        toast.error(`${e.name}: ${(err as Error).message}`)
+      }
+    }
+    if (done) toast.success(`${done === list.length ? itemsLabel(list) : `${done} of ${list.length} items`} moved to Nextcloud's trash`)
+    setSelection(noSelection)
+    void load()
+  }
+  /** Moves files and folders into another folder, one at a time; Nextcloud refuses to replace anything already there. Favourites follow moved folders. */
+  const moveTo = async (list: StorageEntry[], target: string) => {
+    const movable = list.filter((e) => canMoveInto(e.path, target))
+    if (!movable.length) return void toast.message(list.length === 1 ? `${list[0].name} is already there.` : "Those are already there.")
+    let done = 0
+    for (const e of movable) {
+      try {
+        const to = joinPath(target, e.name)
+        await storage.move(e.path, to)
+        if (e.type === "dir") moveFavorite(e.path, to)
+        done++
+      } catch (err) {
+        toast.error(`${e.name}: ${(err as Error).message}`)
+      }
+    }
+    if (done) toast.success(`Moved ${done === movable.length ? itemsLabel(movable) : `${done} of ${movable.length} items`} to ${target === "/" ? "Files" : target.split("/").at(-1)}`)
+    setAsk(null)
+    setSelection(noSelection)
+    void load()
+  }
+  const rename = async (e: StorageEntry, name: string | null) => {
+    setRenaming(null)
+    body.current?.focus()
+    const next = name?.trim()
+    if (!next || next === e.name) return
+    if (badName(next)) return void toast.error("Names can't be empty or contain / or \\.")
     try {
-      await storage.remove(e.path)
-      toast.success(`${e.name} moved to Nextcloud's trash`)
-      void load()
+      const to = joinPath(parentOf(e.path), next)
+      await storage.move(e.path, to)
+      if (e.type === "dir") moveFavorite(e.path, to)
+      await load()
+      selectOnly(to)
     } catch (err) {
       toast.error((err as Error).message)
     }
   }
+  const download = async (list: StorageEntry[]) => {
+    for (const e of list.filter((x) => x.type === "file")) await downloadFile(e).catch((err) => toast.error(`${e.name}: ${(err as Error).message}`))
+  }
+
+  /** Dragging items: the selection if you grab a selected item, otherwise just that one. Folders anywhere (list, crumbs, sidebar) take the drop. */
+  const DRAG = "application/x-blackwall-files"
+  const dragItem = (e: StorageEntry, event: DragEvent) => {
+    const paths = selection.paths.includes(e.path) ? selection.paths : [e.path]
+    if (!selection.paths.includes(e.path)) selectOnly(e.path)
+    event.dataTransfer.setData(DRAG, JSON.stringify(paths))
+    event.dataTransfer.setData("text/plain", paths.join("\n"))
+    event.dataTransfer.effectAllowed = "move"
+  }
+  const droppable = (path: string): DropProps => ({
+    "data-drop": dropOn === path,
+    onDragOver: (event) => {
+      if (!event.dataTransfer.types.includes(DRAG)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = "move"
+      if (dropOn !== path) setDropOn(path)
+    },
+    onDragLeave: (event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropOn((d) => (d === path ? null : d)) },
+    onDrop: (event) => {
+      if (!event.dataTransfer.types.includes(DRAG)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setDropOn(null)
+      const paths = JSON.parse(event.dataTransfer.getData(DRAG) || "[]") as string[]
+      const list = (source ?? []).filter((x) => paths.includes(x.path))
+      if (list.length) void moveTo(list, path)
+    },
+  })
 
   const source = recentPlace ? recent : listing?.entries ?? null
   const matching = (source ?? []).filter((e) => !filter.trim() || e.name.toLowerCase().includes(filter.trim().toLowerCase()))
   // Recent stays newest first; folders follow the column you sort by.
   const entries = recentPlace ? matching : sortEntries(matching, sort)
-  const sel = entries.find((e) => e.path === selected) ?? null
+  const order = entries.map((e) => e.path)
+  const chosen = entries.filter((e) => selection.paths.includes(e.path))
+  /** The one item the preview pane and Quick Look show: the only one selected, or the last one clicked. */
+  const sel = chosen.length === 1 ? chosen[0] : null
+  const lead = entries.find((e) => e.path === selection.lead) ?? null
   const folders = listing?.entries.filter((e) => e.type === "dir").length ?? 0
   const files = (listing?.entries.length ?? 0) - folders
   const nextcloudLink = (e?: StorageEntry) => (info?.url ? (e?.fileId && e.type === "file" ? `${info.url}/f/${e.fileId}` : `${info.url}/apps/files/?dir=${encodeURIComponent(e?.type === "dir" ? e.path : dir)}`) : undefined)
   const openLabel = (e: StorageEntry) => e.type === "dir" ? "Open" : isTextFile(e) ? "Edit" : opensInDocs(e.name) ? "Open in Docs" : isOffice(e) ? "Open in Nextcloud" : isImage(e) ? "Preview" : "Download"
 
-  /** Moves the selection through the list (one step) or, in icon view, by a row (as many tiles as fit across). */
-  const step_ = (step: number) => {
-    if (!entries.length) return
-    const at = entries.findIndex((e) => e.path === selected)
-    const next = entries[Math.min(Math.max(at < 0 ? 0 : at + step, 0), entries.length - 1)]
-    setSelected(next.path)
-    body.current?.querySelector(`[data-path="${CSS.escape(next.path)}"]`)?.scrollIntoView({ block: "nearest" })
+  /** Moves the selection through the list (one step) or, in icon view, by a row (as many tiles as fit across); Shift grows it. */
+  const step_ = (step: number, extend = false) => {
+    const next = stepSelect(order, selection, step, extend)
+    setSelection(next)
+    if (next.lead) body.current?.querySelector(`[data-path="${CSS.escape(next.lead)}"]`)?.scrollIntoView({ block: "nearest" })
   }
   const across = () => {
     const tiles = [...(body.current?.querySelectorAll<HTMLElement>("[data-path]") ?? [])]
@@ -346,33 +426,62 @@ export function FilesPage() {
   const keys = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest("input, textarea, [role=menu], [role=dialog]")) return
     const grid = view === "grid"
+    const shift = e.shiftKey
     const run: Record<string, (() => void) | undefined> = {
-      ArrowDown: () => (e.metaKey ? sel && open(sel) : step_(grid ? across() : 1)),
-      ArrowUp: () => (e.metaKey ? !recentPlace && dir !== "/" && go(parentOf(dir)) : step_(grid ? -across() : -1)),
-      ArrowRight: grid ? () => step_(1) : undefined,
-      ArrowLeft: grid ? () => step_(-1) : undefined,
+      ArrowDown: () => (e.metaKey ? sel && open(sel) : step_(grid ? across() : 1, shift)),
+      ArrowUp: () => (e.metaKey ? !recentPlace && dir !== "/" && go(parentOf(dir)) : step_(grid ? -across() : -1, shift)),
+      ArrowRight: grid ? () => step_(1, shift) : undefined,
+      ArrowLeft: grid ? () => step_(-1, shift) : undefined,
       Enter: sel ? () => open(sel) : undefined,
-      " ": sel ? () => setLooking(true) : undefined,
-      Backspace: e.metaKey && sel ? () => setAsk({ kind: "delete", entry: sel }) : undefined,
-      Delete: sel ? () => setAsk({ kind: "delete", entry: sel }) : undefined,
+      F2: sel && !recentPlace ? () => setRenaming(sel.path) : undefined,
+      " ": lead ? () => (selectOnly(lead.path), setLooking(true)) : undefined,
+      Escape: chosen.length ? () => setSelection(noSelection) : undefined,
+      a: e.metaKey || e.ctrlKey ? () => setSelection({ paths: order, anchor: order[0] ?? null, lead: order.at(-1) ?? null }) : undefined,
+      Backspace: e.metaKey && chosen.length ? () => setAsk({ kind: "delete", entries: chosen }) : undefined,
+      Delete: chosen.length ? () => setAsk({ kind: "delete", entries: chosen }) : undefined,
     }
     const action = run[e.key]
     if (action) { e.preventDefault(); action() }
   }
 
-  const actions = (e: StorageEntry) => (
-    <>
-      <DropdownMenuItem onSelect={() => open(e)}>{e.type === "dir" ? <><Folder /> Open</> : isTextFile(e) ? <><Pencil /> Edit</> : opensInDocs(e.name) ? <><Eye /> Open in Docs</> : isOffice(e) ? <><ArrowUpRight /> Open in Nextcloud</> : <><Download /> {isImage(e) ? "Preview" : "Download"}</>}</DropdownMenuItem>
-      {e.type === "file" && (isTextFile(e) || isImage(e) || isOffice(e) || opensInDocs(e.name)) && <DropdownMenuItem onSelect={() => void downloadFile(e).catch((err) => toast.error((err as Error).message))}><Download /> Download</DropdownMenuItem>}
-      {e.type === "file" && isShrinkable(e.name, e.size) && <DropdownMenuItem onSelect={() => void shrinkCopy(e)}><Minimize2 /> Make a smaller copy</DropdownMenuItem>}
-      <DropdownMenuItem onSelect={() => setAsk({ kind: "rename", entry: e })}><Pencil /> Rename</DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => setAsk({ kind: "move", entry: e })}><FolderInput /> Move…</DropdownMenuItem>
-      {nextcloudLink(e) && documentKind(e.name) && <DropdownMenuItem asChild><a href={nextcloudLink(e)} target="_blank" rel="noreferrer"><ArrowUpRight /> Open in Nextcloud</a></DropdownMenuItem>}
-      {nextcloudLink(e) && !isOffice(e) && <DropdownMenuItem asChild><a href={nextcloudLink(e)} target="_blank" rel="noreferrer"><ArrowUpRight /> Open in Nextcloud</a></DropdownMenuItem>}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={() => setAsk({ kind: "delete", entry: e })} className="text-red-text"><Trash2 /> Delete</DropdownMenuItem>
-    </>
-  )
+  const openIcon = (e: StorageEntry) => (e.type === "dir" ? Folder : isTextFile(e) ? Pencil : opensInDocs(e.name) ? Eye : isOffice(e) ? ArrowUpRight : isImage(e) ? Eye : Download)
+  /** What you can do to one item: its ⋯ menu, its right-click menu and the preview pane's More menu. */
+  const actions = (e: StorageEntry): FileAction[] => {
+    const link = nextcloudLink(e)
+    return [
+      { label: openLabel(e), icon: openIcon(e), run: () => open(e) },
+      ...(e.type === "file" && (isTextFile(e) || isImage(e) || isOffice(e) || opensInDocs(e.name)) ? [{ label: "Download", icon: Download, run: () => void download([e]) }] : []),
+      ...(e.type === "file" && isShrinkable(e.name, e.size) ? [{ label: "Make a smaller copy", icon: Minimize2, run: () => void shrinkCopy(e) }] : []),
+      ...(e.type === "dir" ? [{ label: favorites.includes(e.path) ? "Remove from Favourites" : "Add to Favourites", icon: Star, run: () => toggleFavorite(e.path) }] : []),
+      { separator: true },
+      ...(recentPlace ? [] : [{ label: "Rename", icon: Pencil, run: () => (selectOnly(e.path), setRenaming(e.path)) }]),
+      { label: "Move…", icon: FolderInput, run: () => setAsk({ kind: "move", entries: [e] }) },
+      ...(link && (documentKind(e.name) || !isOffice(e)) ? [{ label: "Open in Nextcloud", icon: ArrowUpRight, href: link }] : []),
+      { separator: true },
+      { label: "Delete", icon: Trash2, danger: true, run: () => setAsk({ kind: "delete", entries: [e] }) },
+    ]
+  }
+  /** Several items selected: what makes sense for all of them at once. */
+  const manyActions = (list: StorageEntry[]): FileAction[] => {
+    const fileCount = list.filter((e) => e.type === "file").length
+    return [
+      { heading: `${list.length} items selected` },
+      ...(fileCount ? [{ label: `Download ${fileCount} ${fileCount === 1 ? "file" : "files"}`, icon: Download, run: () => void download(list) }] : []),
+      { label: `Move ${list.length} items…`, icon: FolderInput, run: () => setAsk({ kind: "move", entries: list }) },
+      { separator: true },
+      { label: `Delete ${list.length} items`, icon: Trash2, danger: true, run: () => setAsk({ kind: "delete", entries: list }) },
+    ]
+  }
+  /** Right-clicking empty space: things to do in this folder. */
+  const folderActions = (): FileAction[] => recentPlace ? [{ label: "Reload", icon: RotateCw, run: () => void load() }] : [
+    { label: "New folder", icon: FolderPlus, run: () => setAsk({ kind: "folder" }) },
+    { label: "New text file", icon: FileText, run: () => setAsk({ kind: "newfile" }) },
+    { label: "Upload files…", icon: Upload, run: () => fileInput.current?.click() },
+    { separator: true },
+    ...(dir !== "/" ? [{ label: favorites.includes(dir) ? "Remove from Favourites" : "Add to Favourites", icon: Star, run: () => toggleFavorite(dir) }] : []),
+    ...(nextcloudLink() ? [{ label: "Open in Nextcloud", icon: ArrowUpRight, href: nextcloudLink()! }] : []),
+  ]
+  const menuFor = chosen.length > 1 ? manyActions(chosen) : sel ? actions(sel) : folderActions()
 
   if (info && !info.connected) {
     return (
@@ -387,14 +496,20 @@ export function FilesPage() {
     )
   }
 
-  const shown = { entries, selected, onSelect: setSelected, onOpen: open, actions, showFolder: recentPlace }
+  const shown = {
+    entries, actions, renaming, droppable, onOpen: open, showFolder: recentPlace,
+    selected: selection.paths,
+    onPick: (path: string, event: MouseEvent) => setSelection(clickSelect(order, selection, path, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })),
+    onRename: (e: StorageEntry, name: string | null) => void rename(e, name),
+    onDragItem: dragItem,
+  }
   return (
     <div className="bw-files @container/files flex h-[calc(100dvh-var(--bw-header-h,56px)-3rem)] min-h-[30rem] flex-col overflow-hidden rounded-lg border border-line-soft bg-panel" data-category="files">
       {/* The page's actions live in its own toolbar below, so the window shows one toolbar row instead of two. */}
       <PageHeader title="Files" />
       <input ref={fileInput} type="file" multiple hidden onChange={(e) => (void upload(e.target.files ?? []), (e.target.value = ""))} />
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line-soft px-2">
-        {recentPlace ? <span className="flex items-center gap-1.5 px-1.5 text-[13px] font-semibold text-ink"><Clock className="size-4 text-muted-foreground" aria-hidden /> Recent</span> : <Crumbs path={dir} onGo={go} />}
+        {recentPlace ? <span className="flex items-center gap-1.5 px-1.5 text-[13px] font-semibold text-ink"><Clock className="size-4 text-muted-foreground" aria-hidden /> Recent</span> : <Crumbs path={dir} onGo={go} droppable={droppable} />}
         {!recentPlace && dir !== "/" && <Button variant="quiet" size="icon-sm" aria-pressed={favorites.includes(dir)} aria-label={favorites.includes(dir) ? "Remove this folder from Favourites" : "Add this folder to Favourites"} title={favorites.includes(dir) ? "Remove from Favourites" : "Add to Favourites"} onClick={() => toggleFavorite(dir)}>
           <Star className={favorites.includes(dir) ? "fill-amber-400 text-amber-400" : undefined} />
         </Button>}
@@ -416,13 +531,21 @@ export function FilesPage() {
         {!recentPlace && <Button size="sm" title="Upload files" onClick={() => fileInput.current?.click()}><Upload /> <span className="hidden @3xl/files:inline">Upload</span></Button>}
       </div>
       <div className="flex min-h-0 flex-1">
-        <FilesSidebar place={place} onGo={goPlace} quota={quota} user={info?.user} />
+        <FilesSidebar place={place} onGo={goPlace} quota={quota} user={info?.user} droppable={droppable} />
+        <ContextMenu modal={false}>
+        <ContextMenuTrigger asChild>
         <div
           ref={body}
           tabIndex={0}
           aria-label={recentPlace ? "Recent files" : `Contents of ${dir === "/" ? "Nextcloud" : dir}`}
           onKeyDown={keys}
-          onClick={(e) => { if (e.target === e.currentTarget) setSelected(null) }}
+          onClick={(e) => { if (!(e.target as HTMLElement).closest("[data-path]")) setSelection(noSelection) }}
+          onContextMenu={(e) => {
+            // Right-clicking an item outside the selection selects just it; right-clicking empty space clears the selection (folder menu).
+            const path = (e.target as HTMLElement).closest<HTMLElement>("[data-path]")?.dataset.path
+            if (!path) setSelection(noSelection)
+            else if (!selection.paths.includes(path)) selectOnly(path)
+          }}
           className={cn("relative min-w-0 flex-1 overflow-y-auto bg-ground outline-none", dragOver && "bg-[color-mix(in_srgb,var(--bw-category)_8%,transparent)] ring-2 ring-[var(--bw-category)] ring-inset")}
           onDragOver={(e: DragEvent) => { if (!recentPlace && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragOver(true) } }}
           onDragLeave={(e: DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false) }}
@@ -452,25 +575,38 @@ export function FilesPage() {
             </EmptyState>
           )}
         </div>
-        {showPreview && <FilesPreview entry={sel} openLabel={sel ? openLabel(sel) : ""} onOpen={() => sel && open(sel)} actions={sel && actions(sel)} nextcloudUrl={recentPlace ? undefined : nextcloudLink()}
-          summary={recentPlace ? <p>The 50 files changed most recently, in every folder, newest first.</p> : <>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-56" onCloseAutoFocus={keepFieldFocus}><ActionItems actions={menuFor} menu="context" /></ContextMenuContent>
+        </ContextMenu>
+        {showPreview && <FilesPreview entry={sel} openLabel={sel ? openLabel(sel) : ""} onOpen={() => sel && open(sel)} actions={sel ? actions(sel) : []} nextcloudUrl={recentPlace || chosen.length ? undefined : nextcloudLink()}
+          summary={chosen.length > 1 ? <>
+            <p className="font-semibold text-ink">{chosen.length} items selected</p>
+            <p>{formatSize(chosen.reduce((n, e) => n + (e.size || 0), 0))} in all.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => setAsk({ kind: "move", entries: chosen })}><FolderInput /> Move…</Button>
+              {chosen.some((e) => e.type === "file") && <Button size="sm" variant="outline" onClick={() => void download(chosen)}><Download /> Download</Button>}
+              <Button size="sm" variant="outline" className="text-red-text" onClick={() => setAsk({ kind: "delete", entries: chosen })}><Trash2 /> Delete</Button>
+            </div>
+            <p className="text-[11px] text-faint">Drag them onto a folder, a crumb or a favourite to move them.</p>
+          </> : recentPlace ? <p>The 50 files changed most recently, in every folder, newest first.</p> : <>
             <p>{listing ? `${folders} ${folders === 1 ? "folder" : "folders"}, ${files} ${files === 1 ? "file" : "files"}.` : "Loading…"}</p>
             <p>Select something to see it here. Double-click or Return opens it; Space shows it larger; ⌘↑ goes up a folder.</p>
+            <p>⌘-click or Shift-click selects several; drag onto a folder to move; F2 or right-click renames.</p>
           </>} />}
       </div>
 
-      {ask && (ask.kind === "rename" || ask.kind === "folder" || ask.kind === "newfile") && (
-        <NameDialog ask={ask} dir={dir} onClose={() => setAsk(null)} onDone={(p) => { setAsk(null); void load().then(() => p && setSelected(p)) }} />
+      {(ask?.kind === "folder" || ask?.kind === "newfile") && (
+        <NameDialog ask={ask} dir={dir} onClose={() => setAsk(null)} onDone={(p) => { setAsk(null); void load().then(() => p && selectOnly(p)) }} />
       )}
-      {ask?.kind === "move" && <MoveDialog entry={ask.entry} onClose={() => setAsk(null)} onDone={() => { setAsk(null); void load() }} />}
+      {ask?.kind === "move" && <MoveDialog entries={ask.entries} onClose={() => setAsk(null)} onMove={(to) => moveTo(ask.entries, to)} />}
       {ask?.kind === "delete" && (
         <Dialog open onOpenChange={(o) => !o && setAsk(null)}>
           <DialogContent className="sm:max-w-md">
-            <DialogTitle>Delete {ask.entry.name}?</DialogTitle>
-            <DialogDescription>{ask.entry.type === "dir" ? "The folder and everything in it go" : "It goes"} to Nextcloud's trash bin, where you can restore it.</DialogDescription>
+            <DialogTitle>Delete {itemsLabel(ask.entries)}?</DialogTitle>
+            <DialogDescription>{ask.entries.length > 1 ? `They go${ask.entries.some((e) => e.type === "dir") ? ", with everything in any folders," : ""}` : ask.entries[0].type === "dir" ? "The folder and everything in it go" : "It goes"} to Nextcloud's trash bin, where you can restore {ask.entries.length > 1 ? "them" : "it"}.</DialogDescription>
             <div className="flex justify-end gap-2">
               <Button variant="quiet" onClick={() => setAsk(null)}>Cancel</Button>
-              <Button variant="destructive" onClick={() => { const e = ask.entry; setAsk(null); void remove(e) }}>Delete</Button>
+              <Button variant="destructive" onClick={() => { const list = ask.entries; setAsk(null); void remove(list) }}>Delete</Button>
             </div>
           </DialogContent>
         </Dialog>

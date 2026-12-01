@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { kindOf, nextSort, sortEntries, toggleFavorite } from "../src/features/files/files-layout.ts"
+import { canMoveInto, clickSelect, kindOf, nextSort, noSelection, sortEntries, stepSelect, toggleFavorite } from "../src/features/files/files-layout.ts"
 
 const entry = (name: string, type: "file" | "dir", size: number, modified: string) => ({ name, path: `/${name}`, type, size, modified })
 const items = [
@@ -33,4 +33,33 @@ test("kinds read as words, and favourites are kept once each without the top fol
   assert.deepEqual(toggleFavorite([], "/School"), ["/School"])
   assert.deepEqual(toggleFavorite(["/School"], "/School"), [])
   assert.deepEqual(toggleFavorite(["/School"], "/"), ["/School"])
+})
+
+test("selection: plain, ⌘ and Shift clicks and Shift-arrows behave like Finder", () => {
+  const order = ["/a", "/b", "/c", "/d"]
+  let s = clickSelect(order, noSelection, "/b", {})
+  assert.deepEqual(s, { paths: ["/b"], anchor: "/b", lead: "/b" })
+  s = clickSelect(order, s, "/d", { range: true })
+  assert.deepEqual(s.paths, ["/b", "/c", "/d"])
+  s = clickSelect(order, s, "/c", { toggle: true })
+  assert.deepEqual(s.paths, ["/b", "/d"])
+  s = clickSelect(order, s, "/a", { toggle: true })
+  assert.deepEqual(s.paths, ["/b", "/d", "/a"])
+  // Shift-click with no anchor yet acts as a plain click.
+  assert.deepEqual(clickSelect(order, noSelection, "/c", { range: true }).paths, ["/c"])
+  s = stepSelect(order, clickSelect(order, noSelection, "/b", {}), 1, true)
+  assert.deepEqual(s.paths, ["/b", "/c"])
+  s = stepSelect(order, s, -2, true)
+  assert.deepEqual(s.paths, ["/a", "/b"])
+  assert.deepEqual(stepSelect(order, s, 10, false).paths, ["/d"])
+  assert.deepEqual(stepSelect(order, noSelection, -1, false).paths, ["/d"])
+})
+
+test("moving: never into the folder it's already in, into itself or into its own subfolder", () => {
+  assert.equal(canMoveInto("/School/a.pdf", "/Archive"), true)
+  assert.equal(canMoveInto("/School/a.pdf", "/School"), false)
+  assert.equal(canMoveInto("/top.pdf", "/"), false)
+  assert.equal(canMoveInto("/School", "/School"), false)
+  assert.equal(canMoveInto("/School", "/School/Readings"), false)
+  assert.equal(canMoveInto("/School", "/Schoolwork"), true)
 })
