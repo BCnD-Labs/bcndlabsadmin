@@ -10,7 +10,7 @@ export function appForPath(path: string) {
   if (path.startsWith("/assets")) return "website"
   if (path.startsWith("/mail")) return "mail"
   if (path.startsWith("/files")) return "files"
-  if (path.startsWith("/docs")) return "files"
+  if (path.startsWith("/docs")) return "docs"
   if (path.startsWith("/cms") || path.startsWith("/content")) return "website"
   if (path.startsWith("/social")) return "website"
   if (path.startsWith("/mikoshi")) return "mikoshi"

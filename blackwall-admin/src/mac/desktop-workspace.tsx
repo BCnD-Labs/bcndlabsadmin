@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useRoutes } from "react-router-dom"
 import { format } from "date-fns"
 import { toast } from "sonner"
 import { createStore, useStore, type StoreApi } from "zustand"
-import { BarChart3, ClipboardList, Image as ImageIcon, LayoutGrid, Newspaper, SlidersHorizontal, BookOpen, Minimize2, Minus, PanelLeftClose, PanelLeftOpen, ChevronDown, CalendarDays, FileText, Folder, FolderOpen, Globe, GraduationCap, Home, LayoutDashboard, Mail, Maximize2, Pin, Search, Server, Settings2, X } from "lucide-react"
+import { BarChart3, ClipboardList, FilePen, Image as ImageIcon, LayoutGrid, Newspaper, SlidersHorizontal, BookOpen, Minimize2, Minus, PanelLeftClose, PanelLeftOpen, ChevronDown, CalendarDays, FileText, Folder, FolderOpen, Globe, GraduationCap, Home, LayoutDashboard, Mail, Maximize2, Pin, Search, Server, Settings2, X } from "lucide-react"
 import { blackwallPages } from "@/app-routes"
 import { useNav } from "@/components/layout/nav-config"
 import { QuickCreate } from "@/components/layout/quick-create"
@@ -34,6 +34,7 @@ const APP = {
   website: { title: "CMS", route: "/cms", icon: Globe, tone: "website" },
   mail: { title: "Mail", route: "/mail", icon: Mail, tone: "neutral" },
   files: { title: "Files", route: "/files", icon: FolderOpen, tone: "neutral" },
+  docs: { title: "Docs", route: "/docs", icon: FilePen, tone: "neutral" },
   mikoshi: { title: "Mikoshi", route: "/mikoshi", icon: Server, tone: "neutral" },
   /** Not a page: its window holds the browser (browser-window.tsx), so the route is never navigated to. */
   browser: { title: "Browser", route: "/browser", icon: Globe, tone: "neutral" },
@@ -45,7 +46,6 @@ const APP_TABS: Partial<Record<AppId, readonly { label: string; to: string; matc
   home: [{ label: "Home", to: "/", match: "/" }, { label: "Insights", to: "/productivity/insights", match: "/productivity/insights" }],
   website: [{ label: "Websites", to: "/cms", match: "/cms" }, { label: "Social", to: "/social", match: "/social" }, { label: "Assets", to: "/assets", match: "/assets" }],
   projects: [{ label: "Projects", to: "/productivity/projects", match: "/productivity/projects" }, { label: "GitHub activity", to: "/development", match: "/development" }],
-  files: [{ label: "Files", to: "/files", match: "/files" }, { label: "Docs", to: "/docs", match: "/docs" }],
 }
 type Id = "notes" | AppId
 type Edge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw"
@@ -55,11 +55,11 @@ type Gesture = { id: Id; pointer: number; startX: number; startY: number; lastX:
 const EDGES: Edge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"]
 const APP_IDS = Object.keys(APP) as AppId[]
 const IDS: Id[] = ["notes", ...APP_IDS]
-/** The rail follows the Android launcher's groups (Daily, Build, Homelab); Files (with Docs) and the Browser are the Mac's own group; Assets is a tab of the CMS window, beside Websites and Social, the two places its pictures are used. */
+/** The rail follows the Android launcher's groups (Daily, Build, Homelab); Files, Docs and the Browser are the Mac's own group; Assets is a tab of the CMS window, beside Websites and Social, the two places its pictures are used. */
 const RAIL_GROUPS: Id[][] = [
   ["home", "learning", "journal", "notes", "mail"],
   ["projects", "website"],
-  ["files", "browser"],
+  ["files", "docs", "browser"],
   ["mikoshi"],
 ]
 /** Windows made of panels and lists: they open as tall as their content (up to the screen) until you resize them. Editors, the browser and file views fill their window instead. */
@@ -77,6 +77,8 @@ const LiveNotes = memo(NotesTool)
 /** The size a window opens at: the same whenever it is opened after being closed. */
 function defaultSize(id: AppId): { width: number; height: number } {
   const width = window.innerWidth, height = window.innerHeight
+  // Docs holds the office editor and slides: it opens as large as the CMS editor.
+  if (id === "docs") return { width: Math.min(1320, width - 105), height: Math.min(820, height - 90) }
   const big = id === "planner_app" || id === "learning" || id === "files" || id === "mail"
   return { width: Math.min(id === "website" ? 1320 : big ? 1000 : 820, width - 105), height: Math.min(id === "website" ? 820 : big ? 650 : 560, height - 90) }
 }
@@ -98,7 +100,7 @@ function initialWindows(): Windows {
       if (!value || [value.x, value.y, value.width, value.height].some(n => typeof n !== "number" || !Number.isFinite(n))) continue
       // The Website window used to open small; a size still at that old default isn't one anyone chose, so the editor gets its large one.
       const large = id === "website" && value.width === 820 && value.height === 560 ? { width: defaults[id].width, height: defaults[id].height } : {}
-      defaults[id] = { ...defaults[id], x: Math.max(45, value.x!), y: Math.max(MAC_DESKTOP_TOP, value.y!), width: Math.max(280, value.width!), height: Math.max(200, value.height!), open: (isWidget(id) || usePrefs.getState().restoreWindows) && value.open !== false, collapsed: value.collapsed === true, pinned: isWidget(id) && value.pinned === true, sized: FIT.has(id) && value.sized === true, expanded: false, path: !isWidget(id) && typeof value.path === "string" && value.path.startsWith("/") ? value.path : id === migratedApp && saved.app ? window.location.pathname + window.location.search : defaults[id].path, ...large }
+      defaults[id] = { ...defaults[id], x: Math.max(45, value.x!), y: Math.max(MAC_DESKTOP_TOP, value.y!), width: Math.max(280, value.width!), height: Math.max(200, value.height!), open: (isWidget(id) || usePrefs.getState().restoreWindows) && value.open !== false, collapsed: value.collapsed === true, pinned: isWidget(id) && value.pinned === true, sized: FIT.has(id) && value.sized === true, expanded: false, path: !isWidget(id) && typeof value.path === "string" && value.path.startsWith("/") && !(id === "files" && value.path.startsWith("/docs")) ? value.path : id === migratedApp && saved.app ? window.location.pathname + window.location.search : defaults[id].path, ...large }
       if ("width" in large) fit(id)
     }
   } catch { /* Use a fresh local layout when storage is unavailable. */ }

@@ -11,4 +11,7 @@ test("every section has its own window in the Mac desktop workspace", () => {
     assert.notEqual(appForPath(path.split(/[?#]/)[0]), "home", `${name} (${path}) has no Mac window: see src/mac/app-for-path.ts`)
   }
   assert.equal(appForPath(routes.mailHref), "mail")
+  // Docs is its own app beside Files, not a tab inside it.
+  assert.equal(appForPath(routes.docsHref), "docs")
+  assert.equal(appForPath(routes.filesHref), "files")
 })

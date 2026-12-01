@@ -12,8 +12,8 @@ import { NextcloudPicker } from "./nextcloud-picker"
 const KIND: Record<string, string> = { docx: "Word document", xlsx: "Excel workbook", pptx: "PowerPoint", odt: "Text document", ods: "Spreadsheet", odp: "Presentation" }
 
 /** Makes a blank document in Nextcloud and opens it in the editor. Only offered when the office editor is set up. */
-export function NewDocumentDialog({ creators, onClose }: { creators: EditingInfo["creators"]; onClose: () => void }) {
-  const [extension, setExtension] = useState(creators.find((c) => c.extension === "docx")?.extension ?? creators[0]?.extension ?? "docx")
+export function NewDocumentDialog({ creators, initial = "docx", onClose }: { creators: EditingInfo["creators"]; initial?: string; onClose: () => void }) {
+  const [extension, setExtension] = useState(creators.find((c) => c.extension === initial)?.extension ?? creators[0]?.extension ?? "docx")
   const [name, setName] = useState("")
   const [folder, setFolder] = useState("/")
   const [choosing, setChoosing] = useState(false)
@@ -24,9 +24,7 @@ export function NewDocumentDialog({ creators, onClose }: { creators: EditingInfo
     setBusy(true)
     try {
       await storage.editCreate(path, extension)
-      const docs = useDocs.getState()
-      docs.open(path)
-      docs.startEdit(path)
+      useDocs.getState().open(path)
       onClose()
     } catch (e) {
       toast.error((e as Error).message)

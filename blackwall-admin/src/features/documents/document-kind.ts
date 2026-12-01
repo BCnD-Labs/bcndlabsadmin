@@ -9,6 +9,12 @@ export const documentKind = (name: string): DocumentKind | null => {
 /** Older binary Office files (.doc, .xls, .ppt) and OpenDocument files can't be shown; the viewer says so instead of failing. */
 export const isLegacyOffice = (name: string) => /\.(doc|xls|ppt|odt|ods|odp|rtf)$/i.test(name.trim())
 
+/** PDFs show in Docs with the app's built-in PDF viewer (pages, zoom, search, print). */
+export const isPdf = (name: string) => /\.pdf$/i.test(name.trim())
+
+/** Files that open in the Docs app: Office files (in the editor, or the quick viewer) and PDFs. */
+export const opensInDocs = (name: string) => !!documentKind(name) || isLegacyOffice(name) || isPdf(name)
+
 export const KIND_LABEL: Record<DocumentKind, string> = { docx: "Word document", xlsx: "Excel workbook", pptx: "PowerPoint" }
 
 /** Links inside a document may only go to the web or an email address; script and data links are removed. */

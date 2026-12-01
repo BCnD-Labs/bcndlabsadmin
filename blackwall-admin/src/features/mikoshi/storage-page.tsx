@@ -33,7 +33,7 @@ import { EmptyState } from "@/components/common/empty-state"
 import { useDocs } from "@/features/documents/docs-store"
 import { ShrinkDialog, type ShrinkChoice } from "@/features/documents/shrink-dialog"
 import { isShrinkable, savedLabel, shrinkOffice } from "@/features/documents/shrink-office"
-import { documentKind, isLegacyOffice } from "@/features/documents/document-kind"
+import { documentKind, opensInDocs } from "@/features/documents/document-kind"
 import { PageHeader } from "@/components/common/page-header"
 import { Panel } from "@/components/common/panel"
 import { StatStrip } from "@/components/common/stat-strip"
@@ -337,7 +337,7 @@ export function FilesPage() {
     if (e.type === "dir") return go(e.path)
     if (isTextFile(e) && e.size <= 2 * 1024 * 1024) return setEditing(e)
     if (isImage(e)) return setViewing(e)
-    if (documentKind(e.name) || isLegacyOffice(e.name)) return useDocs.getState().open(e.path)
+    if (opensInDocs(e.name)) return useDocs.getState().open(e.path)
     if (isOffice(e) && info?.url && e.fileId) return void window.open(`${info.url}/f/${e.fileId}`, "_blank", "noreferrer")
     void downloadFile(e).catch((err) => toast.error((err as Error).message))
   }
@@ -360,8 +360,8 @@ export function FilesPage() {
 
   const actions = (e: StorageEntry) => (
     <>
-      <DropdownMenuItem onSelect={() => open(e)}>{e.type === "dir" ? <><Folder /> Open</> : isTextFile(e) ? <><Pencil /> Edit</> : documentKind(e.name) ? <><Eye /> Open in Docs</> : isOffice(e) ? <><ArrowUpRight /> Open in Nextcloud</> : <><Download /> {isImage(e) ? "Preview" : "Download"}</>}</DropdownMenuItem>
-      {e.type === "file" && (isTextFile(e) || isImage(e) || isOffice(e)) && <DropdownMenuItem onSelect={() => void downloadFile(e).catch((err) => toast.error((err as Error).message))}><Download /> Download</DropdownMenuItem>}
+      <DropdownMenuItem onSelect={() => open(e)}>{e.type === "dir" ? <><Folder /> Open</> : isTextFile(e) ? <><Pencil /> Edit</> : opensInDocs(e.name) ? <><Eye /> Open in Docs</> : isOffice(e) ? <><ArrowUpRight /> Open in Nextcloud</> : <><Download /> {isImage(e) ? "Preview" : "Download"}</>}</DropdownMenuItem>
+      {e.type === "file" && (isTextFile(e) || isImage(e) || isOffice(e) || opensInDocs(e.name)) && <DropdownMenuItem onSelect={() => void downloadFile(e).catch((err) => toast.error((err as Error).message))}><Download /> Download</DropdownMenuItem>}
       {e.type === "file" && isShrinkable(e.name, e.size) && <DropdownMenuItem onSelect={() => void shrinkCopy(e)}><Minimize2 /> Make a smaller copy</DropdownMenuItem>}
       <DropdownMenuItem onSelect={() => setAsk({ kind: "rename", entry: e })}><Pencil /> Rename</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => setAsk({ kind: "move", entry: e })}><FolderInput /> Move…</DropdownMenuItem>
@@ -509,7 +509,7 @@ export function FilesPage() {
                   ))}
                 </dl>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => open(sel)}>{sel.type === "dir" ? "Open" : isTextFile(sel) ? "Edit" : isOffice(sel) ? "Open in Nextcloud" : isImage(sel) ? "Preview" : "Download"}</Button>
+                  <Button size="sm" variant="outline" onClick={() => open(sel)}>{sel.type === "dir" ? "Open" : isTextFile(sel) ? "Edit" : opensInDocs(sel.name) ? "Open in Docs" : isOffice(sel) ? "Open in Nextcloud" : isImage(sel) ? "Preview" : "Download"}</Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild><Button size="sm" variant="outline">More</Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-52">{actions(sel)}</DropdownMenuContent>
