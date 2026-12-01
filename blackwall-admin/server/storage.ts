@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { Readable } from "node:stream"
 import { ProviderError } from "./http.ts"
-import { cleanPath, createForEditing, dav, davBase, editingInfo, listFolder, openForEditing } from "./providers/nextcloud.ts"
+import { cleanPath, createForEditing, dav, davBase, editingInfo, filePreview, listFolder, openForEditing, searchFiles } from "./providers/nextcloud.ts"
 import type { ConnectionStore } from "./store.ts"
 import { TEXT_LIMIT } from "../shared/storage.ts"
 
@@ -41,6 +41,19 @@ export async function handleStorage(store: ConnectionStore, req: IncomingMessage
   }
 
   if (sub === "list" && method === "GET") return json(200, await listFolder(c, path()))
+  if (sub === "search" && method === "GET") {
+    const q = (url.searchParams.get("q") ?? "").slice(0, 200)
+    return json(200, await searchFiles(c, q, { documents: url.searchParams.get("kind") === "documents", limit: Number(url.searchParams.get("limit")) || 50 }))
+  }
+  if (sub === "preview" && method === "GET") {
+    const preview = await filePreview(c, path(), Number(url.searchParams.get("size")))
+    if (!preview) throw new ProviderError("No preview for this file", 404)
+    res.statusCode = 200
+    res.setHeader("Content-Type", preview.type)
+    res.setHeader("Content-Length", String(preview.data.length))
+    res.setHeader("Cache-Control", "private, max-age=600")
+    return res.end(preview.data)
+  }
 
   if (sub === "text" && method === "GET") {
     const p = path()

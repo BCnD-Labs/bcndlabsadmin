@@ -1,29 +1,12 @@
 import { formatDistanceToNow } from "date-fns"
-import { FileSpreadsheet, FileText, FileType, FolderOpen, Presentation, Search, X, type LucideIcon } from "lucide-react"
+import { FolderOpen, Search, X } from "lucide-react"
 import { Link } from "react-router-dom"
 import { Button } from "@/components/ui/button"
 import { parentOf, type EditingInfo } from "@/features/mikoshi/storage-api"
 import { filesHref } from "@/lib/routes"
-import { extensionOf } from "./editing"
+import { DocIcon, KINDS } from "./doc-icon"
+import { FileThumb } from "./file-thumb"
 import { useDocs } from "./docs-store"
-
-/** Each kind of document gets its own icon and colour, the way Office does, so a list of files reads at a glance. */
-const KINDS: Record<string, { icon: LucideIcon; color: string; label: string }> = {
-  docx: { icon: FileText, color: "#4a8fe7", label: "Word document" },
-  odt: { icon: FileText, color: "#4a8fe7", label: "Text document" },
-  xlsx: { icon: FileSpreadsheet, color: "#3fa36b", label: "Excel workbook" },
-  ods: { icon: FileSpreadsheet, color: "#3fa36b", label: "Spreadsheet" },
-  pptx: { icon: Presentation, color: "#e0743c", label: "PowerPoint" },
-  odp: { icon: Presentation, color: "#e0743c", label: "Presentation" },
-  pdf: { icon: FileType, color: "#e05252", label: "PDF" },
-}
-KINDS.doc = KINDS.docx; KINDS.rtf = KINDS.docx; KINDS.xls = KINDS.xlsx; KINDS.ppt = KINDS.pptx
-
-export function DocIcon({ name, className = "size-4" }: { name: string; className?: string }) {
-  const kind = KINDS[extensionOf(name)]
-  const Icon = kind?.icon ?? FileText
-  return <Icon className={`shrink-0 ${className}`} style={{ color: kind?.color }} aria-hidden />
-}
 
 /** The order New offers formats in: the Office three first, then whatever else the editor makes. */
 const NEW_ORDER = ["docx", "xlsx", "pptx", "odt", "ods", "odp"]
@@ -66,7 +49,7 @@ export function DocsStart({ edit, onNew, onOpen }: { edit: EditingInfo | null | 
               {recent.map((r) => (
                 <li key={r.path} className="group flex items-center gap-1 pr-1 hover:bg-raised">
                   <button type="button" onClick={() => open(r.path)} title={r.path} className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left">
-                    <DocIcon name={r.name} className="size-5" />
+                    <FileThumb path={r.path} name={r.name} size={96} className="h-9 w-12" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13px] font-medium text-ink">{r.name}</span>
                       <span className="block truncate text-xs text-muted-foreground">{parentOf(r.path)}</span>

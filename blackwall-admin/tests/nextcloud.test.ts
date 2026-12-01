@@ -67,3 +67,21 @@ test("only a web address from Nextcloud is accepted as the editor address", () =
   assert.throws(() => parseEditingUrl({ ocs: { data: { url: "javascript:alert(1)" } } }), /editor address/)
   assert.throws(() => parseEditingUrl({}), /editor address/)
 })
+
+import { searchRequest } from "../server/providers/nextcloud.ts"
+
+test("document search asks Nextcloud for matching names across every folder, newest first", () => {
+  const xml = searchRequest("vincent", " Week <3> ", { documents: true, limit: 20 })
+  assert.match(xml, /<d:href>\/files\/vincent<\/d:href><d:depth>infinity<\/d:depth>/)
+  assert.match(xml, /<d:literal>%Week &lt;3&gt;%<\/d:literal>/)
+  assert.match(xml, /<d:literal>%\.pptx<\/d:literal>/)
+  assert.match(xml, /<d:literal>%\.pdf<\/d:literal>/)
+  assert.match(xml, /<d:not><d:is-collection\/><\/d:not>/)
+  assert.match(xml, /<d:getlastmodified\/><\/d:prop><d:descending\/>/)
+  assert.match(xml, /<d:nresults>20<\/d:nresults>/)
+  // An empty search over documents lists the latest changed ones; a plain search has no type filter.
+  const recent = searchRequest("vincent", "", { documents: true })
+  assert.doesNotMatch(recent, /<d:literal>%%<\/d:literal>/)
+  assert.doesNotMatch(searchRequest("vincent", "essay"), /%\.docx/)
+  assert.match(searchRequest("vincent", "essay", { limit: 5000 }), /<d:nresults>200<\/d:nresults>/)
+})
