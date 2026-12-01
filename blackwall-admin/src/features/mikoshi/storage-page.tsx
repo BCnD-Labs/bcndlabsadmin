@@ -1,54 +1,31 @@
-import { format } from "date-fns"
-import {
-  ArrowUpRight,
-  ChevronRight,
-  Download,
-  File,
-  FileCode2,
-  FileImage,
-  FileSpreadsheet,
-  FileText,
-  Folder,
-  FolderInput,
-  FolderPlus,
-  ImageIcon,
-  Eye,
-  Minimize2,
-  HardDrive,
-  MoreHorizontal,
-  Pencil,
-  RotateCw,
-  Search,
-  Trash2,
-  Upload,
-} from "lucide-react"
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react"
+import { ArrowUpRight, ChevronRight, Clock, Download, Eye, FileText, Folder, FolderInput, FolderPlus, HardDrive, ImageIcon, LayoutGrid, List, Minimize2, PanelRight, Pencil, RotateCw, Search, Star, Trash2, Upload } from "lucide-react"
+import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { EmptyState } from "@/components/common/empty-state"
 import { useDocs } from "@/features/documents/docs-store"
 import { ShrinkDialog, type ShrinkChoice } from "@/features/documents/shrink-dialog"
 import { isShrinkable, savedLabel, shrinkOffice } from "@/features/documents/shrink-office"
 import { documentKind, opensInDocs } from "@/features/documents/document-kind"
+import { EntryIcon } from "@/features/files/entry-icon"
+import { sortEntries, nextSort } from "@/features/files/files-layout"
+import { FilesPreview } from "@/features/files/files-preview"
+import { FilesSidebar, type Place } from "@/features/files/files-sidebar"
+import { useFilesPrefs } from "@/features/files/files-store"
+import { FilesGrid, FilesList } from "@/features/files/files-views"
+import { QuickLook } from "@/features/files/quick-look"
 import { PageHeader } from "@/components/common/page-header"
 import { Panel } from "@/components/common/panel"
-import { StatStrip } from "@/components/common/stat-strip"
 import { GridItem, WorkspaceGrid } from "@/components/common/workspace-grid"
-import { timeFmt } from "@/lib/dates"
 import { assetsHref } from "@/lib/routes"
 import { usePrefs } from "@/stores/prefs"
 import { cn } from "@/lib/utils"
 import { useUi } from "@/stores/ui"
-import { downloadFile, fetchFile, formatSize, isImage, isOffice, isTextFile, joinPath, parentOf, storage, uploadFile, type FolderListing, type StorageEntry, type StorageInfo } from "./storage-api"
-
-function EntryIcon({ entry, className }: { entry: StorageEntry; className?: string }) {
-  const Icon = entry.type === "dir" ? Folder : isImage(entry) ? FileImage : /\.(xlsx?|ods|csv)$/i.test(entry.name) ? FileSpreadsheet : isOffice(entry) || /\.(md|txt|pdf)$/i.test(entry.name) ? FileText : isTextFile(entry) ? FileCode2 : File
-  return <Icon className={cn("size-4 shrink-0", entry.type === "dir" ? "text-[var(--bw-category)]" : "text-muted-foreground", className)} strokeWidth={1.8} aria-hidden />
-}
+import { downloadFile, fetchFile, isImage, isOffice, isTextFile, joinPath, parentOf, storage, uploadFile, type FolderListing, type StorageEntry, type StorageInfo } from "./storage-api"
 
 /** "/Documents/School" as clickable segments, root first. */
 function Crumbs({ path, onGo }: { path: string; onGo: (p: string) => void }) {
@@ -209,49 +186,33 @@ function TextEditor({ entry, onClose, onSaved }: { entry: StorageEntry; onClose:
   )
 }
 
-function ImagePreview({ entry, onClose }: { entry: StorageEntry; onClose: () => void }) {
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => {
-    let made: string | null = null
-    fetchFile(entry.path).then((b) => setUrl((made = URL.createObjectURL(b)))).catch((e) => toast.error((e as Error).message))
-    return () => void (made && URL.revokeObjectURL(made))
-  }, [entry.path])
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-3xl">
-        <DialogTitle className="truncate pr-8">{entry.name}</DialogTitle>
-        <DialogDescription className="sr-only">Image preview</DialogDescription>
-        <div className="flex min-h-48 items-center justify-center rounded-lg bg-well p-2">{url ? <img src={url} alt={entry.name} className="max-h-[65dvh] max-w-full object-contain" /> : <span className="text-sm text-muted-foreground">Loading…</span>}</div>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-const when = (iso: string) => {
-  const d = new Date(iso)
-  return d.getFullYear() === new Date().getFullYear() ? format(d, `MMM d, ${timeFmt()}`) : format(d, "MMM d, yyyy")
-}
-
-/** Files: your Nextcloud, as a file manager. Word, Excel and PowerPoint files open in Docs. */
+/** Files: your Nextcloud as a Finder-style file manager. Office files and PDFs open in Docs; Space shows any file large (Quick Look). */
 export function FilesPage() {
   const [params, setParams] = useSearchParams()
   const dir = params.get("path") || "/"
+  const place: Place = params.get("place") === "recent" ? { kind: "recent" } : { kind: "folder", path: dir }
+  const recentPlace = place.kind === "recent"
   const go = useCallback((p: string) => setParams(p === "/" ? {} : { path: p }), [setParams])
+  const goPlace = (p: Place) => (p.kind === "recent" ? setParams({ place: "recent" }) : go(p.path))
   const assetsFolder = usePrefs((s) => s.assetsFolder)
-  const inAssets = dir === assetsFolder || dir.startsWith(`${assetsFolder}/`)
+  const inAssets = !recentPlace && (dir === assetsFolder || dir.startsWith(`${assetsFolder}/`))
+  const { view, sort, preview: showPreview, set: setLayout, favorites, toggleFavorite } = useFilesPrefs()
   const [info, setInfo] = useState<StorageInfo | null>(null)
   const [listing, setListing] = useState<FolderListing | null>(null)
+  const [recent, setRecent] = useState<StorageEntry[] | null>(null)
+  const [quota, setQuota] = useState<{ used: number; free: number } | undefined>()
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState("")
   const [selected, setSelected] = useState<string | null>(null)
+  const [looking, setLooking] = useState(false)
   const [ask, setAsk] = useState<Ask>(null)
   const [editing, setEditing] = useState<StorageEntry | null>(null)
-  const [viewing, setViewing] = useState<StorageEntry | null>(null)
   const [uploads, setUploads] = useState<{ name: string; progress: number; note?: string }[]>([])
   const [shrinkAsk, setShrinkAsk] = useState<{ files: File[]; resolve: (choice: ShrinkChoice) => void } | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  const body = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     storage.info().then(setInfo).catch((e) => setInfo({ connected: false, message: (e as Error).message }))
@@ -260,21 +221,30 @@ export function FilesPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      setListing(await storage.list(dir))
+      if (recentPlace) setRecent((await storage.search("", false)).entries)
+      else {
+        const next = await storage.list(dir)
+        setListing(next)
+        if (next.quota) setQuota(next.quota)
+      }
       setError(null)
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setLoading(false)
     }
-  }, [dir])
+  }, [dir, recentPlace])
   useEffect(() => {
     if (info?.connected) void load()
   }, [info?.connected, load])
   useEffect(() => {
     setSelected(null)
     setFilter("")
-  }, [dir])
+  }, [dir, recentPlace])
+  // The whole Nextcloud's usage is only reported for the top folder; ask for it once so the sidebar can show it.
+  useEffect(() => {
+    if (info?.connected && !quota) storage.list("/").then((l) => l.quota && setQuota(l.quota)).catch(() => undefined)
+  }, [info?.connected, quota])
 
   const upload = async (files: FileList | File[]) => {
     const list = [...files]
@@ -336,7 +306,7 @@ export function FilesPage() {
   const open = (e: StorageEntry) => {
     if (e.type === "dir") return go(e.path)
     if (isTextFile(e) && e.size <= 2 * 1024 * 1024) return setEditing(e)
-    if (isImage(e)) return setViewing(e)
+    if (isImage(e)) return (setSelected(e.path), setLooking(true))
     if (opensInDocs(e.name)) return useDocs.getState().open(e.path)
     if (isOffice(e) && info?.url && e.fileId) return void window.open(`${info.url}/f/${e.fileId}`, "_blank", "noreferrer")
     void downloadFile(e).catch((err) => toast.error((err as Error).message))
@@ -351,12 +321,44 @@ export function FilesPage() {
     }
   }
 
-  const entries = (listing?.entries ?? []).filter((e) => !filter.trim() || e.name.toLowerCase().includes(filter.trim().toLowerCase()))
-  const sel = listing?.entries.find((e) => e.path === selected)
+  const source = recentPlace ? recent : listing?.entries ?? null
+  const matching = (source ?? []).filter((e) => !filter.trim() || e.name.toLowerCase().includes(filter.trim().toLowerCase()))
+  // Recent stays newest first; folders follow the column you sort by.
+  const entries = recentPlace ? matching : sortEntries(matching, sort)
+  const sel = entries.find((e) => e.path === selected) ?? null
   const folders = listing?.entries.filter((e) => e.type === "dir").length ?? 0
   const files = (listing?.entries.length ?? 0) - folders
-  const quota = listing?.quota
   const nextcloudLink = (e?: StorageEntry) => (info?.url ? (e?.fileId && e.type === "file" ? `${info.url}/f/${e.fileId}` : `${info.url}/apps/files/?dir=${encodeURIComponent(e?.type === "dir" ? e.path : dir)}`) : undefined)
+  const openLabel = (e: StorageEntry) => e.type === "dir" ? "Open" : isTextFile(e) ? "Edit" : opensInDocs(e.name) ? "Open in Docs" : isOffice(e) ? "Open in Nextcloud" : isImage(e) ? "Preview" : "Download"
+
+  /** Moves the selection through the list (one step) or, in icon view, by a row (as many tiles as fit across). */
+  const step_ = (step: number) => {
+    if (!entries.length) return
+    const at = entries.findIndex((e) => e.path === selected)
+    const next = entries[Math.min(Math.max(at < 0 ? 0 : at + step, 0), entries.length - 1)]
+    setSelected(next.path)
+    body.current?.querySelector(`[data-path="${CSS.escape(next.path)}"]`)?.scrollIntoView({ block: "nearest" })
+  }
+  const across = () => {
+    const tiles = [...(body.current?.querySelectorAll<HTMLElement>("[data-path]") ?? [])]
+    return Math.max(1, tiles.filter((t) => t.offsetTop === tiles[0]?.offsetTop).length)
+  }
+  const keys = (e: KeyboardEvent) => {
+    if ((e.target as HTMLElement).closest("input, textarea, [role=menu], [role=dialog]")) return
+    const grid = view === "grid"
+    const run: Record<string, (() => void) | undefined> = {
+      ArrowDown: () => (e.metaKey ? sel && open(sel) : step_(grid ? across() : 1)),
+      ArrowUp: () => (e.metaKey ? !recentPlace && dir !== "/" && go(parentOf(dir)) : step_(grid ? -across() : -1)),
+      ArrowRight: grid ? () => step_(1) : undefined,
+      ArrowLeft: grid ? () => step_(-1) : undefined,
+      Enter: sel ? () => open(sel) : undefined,
+      " ": sel ? () => setLooking(true) : undefined,
+      Backspace: e.metaKey && sel ? () => setAsk({ kind: "delete", entry: sel }) : undefined,
+      Delete: sel ? () => setAsk({ kind: "delete", entry: sel }) : undefined,
+    }
+    const action = run[e.key]
+    if (action) { e.preventDefault(); action() }
+  }
 
   const actions = (e: StorageEntry) => (
     <>
@@ -385,147 +387,77 @@ export function FilesPage() {
     )
   }
 
+  const shown = { entries, selected, onSelect: setSelected, onOpen: open, actions, showFolder: recentPlace }
   return (
-    <>
-      <PageHeader
-        title="Mikoshi"
-        actions={info?.connected ? (
-          <>
-            {inAssets && <Button variant="outline" asChild><Link to={assetsHref} title="This folder is the Assets library: tags, alt text and where each picture is used"><ImageIcon /> Manage in Assets</Link></Button>}
-            <Button variant="ghost" onClick={() => setAsk({ kind: "folder" })}><FolderPlus /> New folder</Button>
-            <Button onClick={() => fileInput.current?.click()}><Upload /> Upload</Button>
-          </>
-        ) : undefined}
-      />
+    <div className="bw-files @container/files flex h-[calc(100dvh-var(--bw-header-h,56px)-3rem)] min-h-[30rem] flex-col overflow-hidden rounded-lg border border-line-soft bg-panel" data-category="files">
+      {/* The page's actions live in its own toolbar below, so the window shows one toolbar row instead of two. */}
+      <PageHeader title="Files" />
       <input ref={fileInput} type="file" multiple hidden onChange={(e) => (void upload(e.target.files ?? []), (e.target.value = ""))} />
-      <WorkspaceGrid>
-        <GridItem span="full">
-          <StatStrip
-            items={[
-              { label: "Used", value: quota ? formatSize(quota.used) : "—", sub: quota && quota.free >= 0 ? `of ${formatSize(quota.used + quota.free)}` : info?.user ? `${info.user}'s Nextcloud` : undefined },
-              { label: "Folders here", value: listing ? folders : "—" },
-              { label: "Files here", value: listing ? files : "—" },
-              { label: "Connected as", value: <span className="text-base">{info?.user ?? "…"}</span>, sub: info?.url?.replace(/^https?:\/\//, "") },
-            ]}
-          />
-        </GridItem>
-        <GridItem span={3}>
-          <Panel
-            category="files"
-            title="Files"
-            subtitle={<Crumbs path={dir} onGo={go} />}
-            actions={
-              <>
-                <label className="relative hidden sm:block">
-                  <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
-                  <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter this folder" aria-label="Filter this folder" className="h-[var(--bw-control-sm)] w-44 rounded-[var(--bw-control-radius)] border border-rim bg-well pr-2 pl-7 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-ring placeholder:text-faint" />
-                </label>
-                <Button variant="quiet" size="icon-sm" aria-label="New text file" title="New text file" onClick={() => setAsk({ kind: "newfile" })}><FileText /></Button>
-                <Button variant="quiet" size="icon-sm" aria-label="Reload" title="Reload" onClick={() => void load()} className={cn(loading && "animate-spin motion-reduce:animate-none")}><RotateCw /></Button>
-              </>
-            }
-          >
-            <div
-              className={cn("relative min-h-64", dragOver && "bg-[color-mix(in_srgb,var(--bw-category)_8%,transparent)] ring-2 ring-[var(--bw-category)] ring-inset")}
-              data-category="files"
-              onDragOver={(e: DragEvent) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragOver(true) } }}
-              onDragLeave={(e: DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false) }}
-              onDrop={(e: DragEvent) => { e.preventDefault(); setDragOver(false); void upload(e.dataTransfer.files) }}
-            >
-              {uploads.length > 0 && (
-                <ul className="border-b border-line-soft px-3.5 py-2" aria-label="Uploading">
-                  {uploads.map((u) => (
-                    <li key={u.name} className="flex items-center gap-3 py-1 text-xs">
-                      <span className="min-w-0 flex-1 truncate">{u.name}</span>
-                      {u.note && <span className="shrink-0 text-muted-foreground">{u.note}</span>}
-                      <span className="h-1.5 w-32 overflow-hidden rounded-full bg-off"><span className="block h-full rounded-full bg-[var(--bw-category)]" style={{ width: `${Math.round(u.progress * 100)}%` }} /></span>
-                      <span className="w-9 text-right tabular-nums text-muted-foreground">{Math.round(u.progress * 100)}%</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {error ? (
-                <EmptyState icon={HardDrive} title="Couldn't open this folder" action={<Button variant="outline" onClick={() => void load()}>Try again</Button>}>{error}</EmptyState>
-              ) : !listing ? (
-                <p className="px-3.5 py-6 text-sm text-muted-foreground">Loading…</p>
-              ) : entries.length ? (
-                <table className="w-full table-fixed text-left text-[13px]">
-                  <thead className="text-[11px] text-faint">
-                    <tr>
-                      <th className="py-2 pl-3.5 font-normal">Name</th>
-                      <th className="hidden w-40 py-2 font-normal md:table-cell">Modified</th>
-                      <th className="hidden w-24 py-2 pr-2 text-right font-normal sm:table-cell">Size</th>
-                      <th className="w-12 py-2"><span className="sr-only">Actions</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dir !== "/" && !filter && (
-                      <tr className="border-t border-line-soft hover:bg-raised">
-                        <td colSpan={4} className="py-0">
-                          <button type="button" onClick={() => go(parentOf(dir))} className="flex h-10 w-full items-center gap-2.5 pl-3.5 text-left text-muted-foreground hover:text-ink">
-                            <Folder className="size-4 text-faint" aria-hidden /> ..
-                          </button>
-                        </td>
-                      </tr>
-                    )}
-                    {entries.map((e) => (
-                      <tr key={e.path} className={cn("group border-t border-line-soft hover:bg-raised", selected === e.path && "bg-selected hover:bg-selected")} data-testid="storage-row">
-                        <td className="py-0 pl-3.5">
-                          <button type="button" onClick={() => setSelected(e.path)} onDoubleClick={() => open(e)} onKeyDown={(k) => k.key === "Enter" && open(e)} className="flex h-10 w-full min-w-0 items-center gap-2.5 text-left" title={e.type === "dir" ? "Double-click to open" : "Double-click to open; click to select"}>
-                            <EntryIcon entry={e} />
-                            <span className="min-w-0 truncate text-ink">{e.name}</span>
-                          </button>
-                        </td>
-                        <td className="hidden py-0 text-xs text-muted-foreground md:table-cell">{when(e.modified)}</td>
-                        <td className="hidden py-0 pr-2 text-right text-xs text-muted-foreground tabular-nums sm:table-cell">{e.type === "dir" ? (e.size ? formatSize(e.size) : "—") : formatSize(e.size)}</td>
-                        <td className="py-0 pr-2 text-right">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="quiet" size="icon-sm" aria-label={`Actions for ${e.name}`} className="opacity-60 group-hover:opacity-100 aria-expanded:opacity-100"><MoreHorizontal /></Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-52">{actions(e)}</DropdownMenuContent>
-                          </DropdownMenu>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <EmptyState icon={Folder} title={filter ? "Nothing matches" : "This folder is empty"} action={!filter && <Button variant="outline" onClick={() => fileInput.current?.click()}><Upload /> Upload files</Button>}>
-                  {!filter && "Drop files here to upload them."}
-                </EmptyState>
-              )}
-            </div>
-          </Panel>
-        </GridItem>
-        <GridItem className="[&>.bw-panel]:flex-none">
-          <Panel category="files" title={sel ? "Details" : "This folder"} bodyClassName="px-3.5 py-3">
-            {sel ? (
-              <div className="grid gap-3">
-                <div className="flex items-center gap-2.5"><EntryIcon entry={sel} className="size-5" /><span className="min-w-0 break-all text-sm font-semibold text-ink">{sel.name}</span></div>
-                <dl className="grid gap-1 text-[13px]">
-                  {[["Type", sel.type === "dir" ? "Folder" : sel.mime ?? "File"], ["Size", sel.size ? formatSize(sel.size) : "—"], ["Modified", when(sel.modified)], ["Path", sel.path]].map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-3 py-0.5"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 break-all text-right text-ink">{v}</dd></div>
-                  ))}
-                </dl>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => open(sel)}>{sel.type === "dir" ? "Open" : isTextFile(sel) ? "Edit" : opensInDocs(sel.name) ? "Open in Docs" : isOffice(sel) ? "Open in Nextcloud" : isImage(sel) ? "Preview" : "Download"}</Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild><Button size="sm" variant="outline">More</Button></DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-52">{actions(sel)}</DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </div>
-            ) : (
-              <div className="grid gap-2 text-[13px] text-muted-foreground">
-                <p>{listing ? `${folders} ${folders === 1 ? "folder" : "folders"}, ${files} ${files === 1 ? "file" : "files"}.` : "Loading…"}</p>
-                <p>Click a row for details. Double-click opens: folders open here, text files open in the editor, office files open in Nextcloud.</p>
-                {nextcloudLink() && <a href={nextcloudLink()} target="_blank" rel="noreferrer" className="bw-action-link"><ArrowUpRight className="size-3.5" /> Open this folder in Nextcloud</a>}
-              </div>
-            )}
-          </Panel>
-        </GridItem>
-      </WorkspaceGrid>
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line-soft px-2">
+        {recentPlace ? <span className="flex items-center gap-1.5 px-1.5 text-[13px] font-semibold text-ink"><Clock className="size-4 text-muted-foreground" aria-hidden /> Recent</span> : <Crumbs path={dir} onGo={go} />}
+        {!recentPlace && dir !== "/" && <Button variant="quiet" size="icon-sm" aria-pressed={favorites.includes(dir)} aria-label={favorites.includes(dir) ? "Remove this folder from Favourites" : "Add this folder to Favourites"} title={favorites.includes(dir) ? "Remove from Favourites" : "Add to Favourites"} onClick={() => toggleFavorite(dir)}>
+          <Star className={favorites.includes(dir) ? "fill-amber-400 text-amber-400" : undefined} />
+        </Button>}
+        <span className="flex-1" />
+        <label className="relative hidden @xl/files:block">
+          <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
+          <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={recentPlace ? "Filter recent files" : "Filter this folder"} aria-label="Filter" className="h-[var(--bw-control-sm)] w-44 rounded-[var(--bw-control-radius)] border border-rim bg-well pr-2 pl-7 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-ring placeholder:text-faint" />
+        </label>
+        <div role="group" aria-label="View" className="flex rounded-[6px] border border-line-soft p-0.5">
+          {([["list", List, "List"], ["grid", LayoutGrid, "Icons"]] as const).map(([v, Icon, label]) => (
+            <button key={v} type="button" aria-pressed={view === v} aria-label={`${label} view`} title={`${label} view`} onClick={() => setLayout({ view: v })} className={cn("grid size-6 place-items-center rounded-[4px]", view === v ? "bg-selected text-ink" : "text-muted-foreground hover:text-ink")}><Icon className="size-3.5" /></button>
+          ))}
+        </div>
+        <Button variant="quiet" size="icon-sm" aria-pressed={showPreview} aria-label={showPreview ? "Hide preview" : "Show preview"} title={showPreview ? "Hide preview" : "Show preview"} onClick={() => setLayout({ preview: !showPreview })}><PanelRight /></Button>
+        {!recentPlace && <Button variant="quiet" size="icon-sm" aria-label="New text file" title="New text file" onClick={() => setAsk({ kind: "newfile" })}><FileText /></Button>}
+        <Button variant="quiet" size="icon-sm" aria-label="Reload" title="Reload" onClick={() => void load()} className={cn(loading && "animate-spin motion-reduce:animate-none")}><RotateCw /></Button>
+        {inAssets && <Button variant="outline" size="sm" asChild><Link to={assetsHref} title="This folder is the Assets library: tags, alt text and where each picture is used"><ImageIcon /> <span className="hidden @3xl/files:inline">Manage in Assets</span></Link></Button>}
+        {!recentPlace && <Button variant="outline" size="sm" title="New folder" onClick={() => setAsk({ kind: "folder" })}><FolderPlus /> <span className="hidden @3xl/files:inline">New folder</span></Button>}
+        {!recentPlace && <Button size="sm" title="Upload files" onClick={() => fileInput.current?.click()}><Upload /> <span className="hidden @3xl/files:inline">Upload</span></Button>}
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <FilesSidebar place={place} onGo={goPlace} quota={quota} user={info?.user} />
+        <div
+          ref={body}
+          tabIndex={0}
+          aria-label={recentPlace ? "Recent files" : `Contents of ${dir === "/" ? "Nextcloud" : dir}`}
+          onKeyDown={keys}
+          onClick={(e) => { if (e.target === e.currentTarget) setSelected(null) }}
+          className={cn("relative min-w-0 flex-1 overflow-y-auto bg-ground outline-none", dragOver && "bg-[color-mix(in_srgb,var(--bw-category)_8%,transparent)] ring-2 ring-[var(--bw-category)] ring-inset")}
+          onDragOver={(e: DragEvent) => { if (!recentPlace && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragOver(true) } }}
+          onDragLeave={(e: DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false) }}
+          onDrop={(e: DragEvent) => { if (recentPlace) return; e.preventDefault(); setDragOver(false); void upload(e.dataTransfer.files) }}
+        >
+          {uploads.length > 0 && (
+            <ul className="border-b border-line-soft px-3.5 py-2" aria-label="Uploading">
+              {uploads.map((u) => (
+                <li key={u.name} className="flex items-center gap-3 py-1 text-xs">
+                  <span className="min-w-0 flex-1 truncate">{u.name}</span>
+                  {u.note && <span className="shrink-0 text-muted-foreground">{u.note}</span>}
+                  <span className="h-1.5 w-32 overflow-hidden rounded-full bg-off"><span className="block h-full rounded-full bg-[var(--bw-category)]" style={{ width: `${Math.round(u.progress * 100)}%` }} /></span>
+                  <span className="w-9 text-right tabular-nums text-muted-foreground">{Math.round(u.progress * 100)}%</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {error ? (
+            <EmptyState icon={HardDrive} title={recentPlace ? "Couldn't list recent files" : "Couldn't open this folder"} action={<Button variant="outline" onClick={() => void load()}>Try again</Button>}>{error}</EmptyState>
+          ) : !source ? (
+            <p className="px-3.5 py-6 text-sm text-muted-foreground">Loading…</p>
+          ) : entries.length ? (
+            view === "grid" ? <FilesGrid {...shown} /> : <FilesList {...shown} sort={sort} onSort={(key) => setLayout({ sort: nextSort(sort, key) })} />
+          ) : (
+            <EmptyState icon={Folder} title={filter ? "Nothing matches" : recentPlace ? "Nothing changed lately" : "This folder is empty"} action={!filter && !recentPlace && <Button variant="outline" onClick={() => fileInput.current?.click()}><Upload /> Upload files</Button>}>
+              {!filter && !recentPlace && "Drop files here to upload them."}
+            </EmptyState>
+          )}
+        </div>
+        {showPreview && <FilesPreview entry={sel} openLabel={sel ? openLabel(sel) : ""} onOpen={() => sel && open(sel)} actions={sel && actions(sel)} nextcloudUrl={recentPlace ? undefined : nextcloudLink()}
+          summary={recentPlace ? <p>The 50 files changed most recently, in every folder, newest first.</p> : <>
+            <p>{listing ? `${folders} ${folders === 1 ? "folder" : "folders"}, ${files} ${files === 1 ? "file" : "files"}.` : "Loading…"}</p>
+            <p>Select something to see it here. Double-click or Return opens it; Space shows it larger; ⌘↑ goes up a folder.</p>
+          </>} />}
+      </div>
 
       {ask && (ask.kind === "rename" || ask.kind === "folder" || ask.kind === "newfile") && (
         <NameDialog ask={ask} dir={dir} onClose={() => setAsk(null)} onDone={(p) => { setAsk(null); void load().then(() => p && setSelected(p)) }} />
@@ -545,7 +477,7 @@ export function FilesPage() {
       )}
       {editing && <TextEditor entry={editing} onClose={() => setEditing(null)} onSaved={() => void load()} />}
       {shrinkAsk && <ShrinkDialog files={shrinkAsk.files} onChoose={(c) => { shrinkAsk.resolve(c); setShrinkAsk(null) }} />}
-      {viewing && <ImagePreview entry={viewing} onClose={() => setViewing(null)} />}
-    </>
+      {looking && sel && <QuickLook entry={sel} onStep={(step) => step_(step)} onClose={() => { setLooking(false); body.current?.focus() }} onDocs={() => { setLooking(false); useDocs.getState().open(sel.path) }} />}
+    </div>
   )
 }
